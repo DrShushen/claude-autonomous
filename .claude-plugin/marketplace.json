@@ -1,0 +1,14 @@
+{
+  "name": "claude-autonomous",
+  "owner": { "name": "Evgeny Saveliev" },
+  "metadata": {
+    "description": "Marketplace for the autonomous plugin, which lets a long Claude Code session go on by itself across compactions."
+  },
+  "plugins": [
+    {
+      "name": "autonomous",
+      "source": "./",
+      "description": "Adds the /autonomous command: Claude writes a handover at a set share of the context window, and the plugin then compacts the conversation and continues the work."
+    }
+  ]
+}

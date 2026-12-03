@@ -1,0 +1,12 @@
+# Files that Claude Code generates when it loads the plugin from this folder
+.claude-plugin/types/
+
+# Operating system and editor files
+.DS_Store
+*~
+*.swp
+
+node_modules/
+
+# Local notes that stay on this machine
+.dev/

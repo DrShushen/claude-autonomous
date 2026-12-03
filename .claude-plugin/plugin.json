@@ -1,0 +1,40 @@
+{
+  "name": "autonomous",
+  "version": "0.1.0",
+  "description": "Adds the /autonomous command, which lets a long Claude Code session go on by itself across compactions: Claude writes a handover at a set share of the context window, and the plugin then compacts the conversation and continues the work.",
+  "author": { "name": "Evgeny Saveliev" },
+  "homepage": "https://github.com/DrShushen/claude-autonomous",
+  "repository": "https://github.com/DrShushen/claude-autonomous",
+  "license": "MIT",
+  "keywords": ["autonomous", "auto-compaction", "handover", "context-management"],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "checkpointAt": {
+      "type": "string",
+      "title": "Checkpoint",
+      "description": "Percentage of the context window at which the checkpoint comes. Leave the field empty for the default."
+    },
+    "reminderBefore": {
+      "type": "string",
+      "title": "Reminder",
+      "description": "How many percentage points before the checkpoint the reminder comes, which tells Claude to write the handover file. Leave the field empty for the default."
+    },
+    "pastCheckpoint": {
+      "type": "string",
+      "title": "Past the checkpoint",
+      "description": "What happens when Claude keeps working past the checkpoint: remind (Claude is reminded again with each tool call) or refuse (tool calls other than Write and Edit are refused).",
+      "options": ["remind", "refuse"],
+      "default": "remind"
+    },
+    "reminderText": {
+      "type": "string",
+      "title": "Reminder text",
+      "description": "The reminder that Claude receives, in which {used} and {checkpoint} stand for the context usage and the checkpoint. Leave the field empty for the default."
+    },
+    "continuePrompt": {
+      "type": "string",
+      "title": "Prompt after compaction",
+      "description": "The prompt that starts the new turn after the plugin has compacted the conversation. Leave the field empty for the default."
+    }
+  }
+}
