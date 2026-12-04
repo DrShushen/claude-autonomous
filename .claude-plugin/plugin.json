@@ -1,6 +1,6 @@
 {
   "name": "autonomous",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Adds the /autonomous command, which lets a long Claude Code session go on by itself across compactions: Claude writes a handover at a set share of the context window, and the plugin then compacts the conversation and continues the work.",
   "author": { "name": "Evgeny Saveliev" },
   "homepage": "https://github.com/DrShushen/claude-autonomous",
@@ -29,7 +29,12 @@
     "reminderText": {
       "type": "string",
       "title": "Reminder text",
-      "description": "The reminder that Claude receives, in which {used} and {checkpoint} stand for the context usage and the checkpoint. Leave the field empty for the default."
+      "description": "The reminder that Claude receives. It can use the placeholders {tokens}, {window}, {used}, {reminder}, {reminderTokens} and {checkpoint}, which the README explains. Leave the field empty for the default."
+    },
+    "stopCheckText": {
+      "type": "string",
+      "title": "Stop check text",
+      "description": "The message that Claude receives when it ends a turn before the reminder. It can use the same placeholders as the reminder text. Leave the field empty for the default."
     },
     "continuePrompt": {
       "type": "string",

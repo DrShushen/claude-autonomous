@@ -3,21 +3,24 @@ import type { EngineInterface } from 'claude-code'
 import { changeMode, getMode } from './mode'
 import type { Settings } from './settings'
 
-/** The context usage as of the last API response. */
-export type Usage = {
-  /** Tokens in the context, unknown until the first API response after a start or a compaction. */
-  tokens: number | undefined
-  /** Size of the context window in tokens. */
-  window: number
-  /** The tokens as a percentage of the window, unknown with the tokens. */
-  used: number | undefined
-}
+/**
+ * The context usage as of the last API response: the tokens in the context,
+ * the size of the context window in tokens, and the tokens as a percentage of
+ * the window. The tokens and the percentage are unknown until the first API
+ * response after a start or a compaction.
+ */
+export type Usage = KnownUsage | { tokens: undefined; window: number; used: undefined }
+
+/** The context usage once the tokens are known. */
+export type KnownUsage = { tokens: number; window: number; used: number }
 
 /** Returns the context usage, as the status line and /context show it. */
 export async function measure($: EngineInterface): Promise<Usage> {
   const { tokens, window } = (await $.session.usage()).context
 
-  return { tokens, window, used: tokens === undefined || !(window > 0) ? undefined : (100 * tokens) / window }
+  return tokens === undefined || !(window > 0)
+    ? { tokens: undefined, window, used: undefined }
+    : { tokens, window, used: (100 * tokens) / window }
 }
 
 /** Claude Code's auto-compaction: off, or on at a token count. */

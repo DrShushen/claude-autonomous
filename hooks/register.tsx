@@ -3,7 +3,7 @@ import type { Register } from 'claude-code'
 import { measure, startCompactionTimer } from './checkpoint'
 import { ARGUMENT_HINT, DESCRIPTION, runCommand } from './command'
 import { TITLE, TONE, output, parseOutput, title } from './format'
-import { afterToolCall, changeMode, getMode, refusalFor, reminderFor, reminderLevel } from './mode'
+import { afterToolCall, changeMode, getMode, refusalFor, reminderFor, reminderLevel, stopCheckFor } from './mode'
 import { readSettings } from './settings'
 
 // Defined here, so that `claude plugin validate` can read the command's name.
@@ -12,8 +12,14 @@ const COMMAND = 'autonomous'
 export const register: Register = (on, options) => {
   const saved = readSettings(options)
   const { settings } = saved
+  // Whether Claude has received the stop check since its last tool call in the
+  // main conversation. A stop straight after the stop check goes through, so
+  // that Claude can end a turn on purpose. The flag is lost when the plugin
+  // reloads, which leads to one more stop check at most.
+  let isStopChecked = false
 
   on('session.start', async ($, e, next) => {
+    isStopChecked = false
     // Typed while a turn runs, the command takes effect immediately.
     await $.command.register({ name: COMMAND, description: DESCRIPTION, argumentHint: ARGUMENT_HINT, immediate: true })
     startCompactionTimer($, settings)
@@ -51,19 +57,21 @@ export const register: Register = (on, options) => {
 
   // Attaches the announcement and the reminder to tool results in the main
   // conversation, and refuses tool calls past the checkpoint when the refusing
-  // setting is on. On any failure the tool call runs as it would without the
-  // plugin.
+  // setting is on. A tool call also means that Claude has carried on, so its
+  // next stop gets the stop check again. On any failure the tool call runs as
+  // it would without the plugin.
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined) {
       return next(e)
     }
+    isStopChecked = false
     const current = await getMode($)
     if (!current.isOn) {
       return next(e)
     }
-    const { used } = await measure($)
+    const usage = await measure($)
 
-    const refusal = refusalFor(current, used, settings, String(e.tool))
+    const refusal = refusalFor(current, usage, settings, String(e.tool))
     if (refusal !== undefined) {
       // If the usage jumped past the checkpoint in one step, no reminder came,
       // so the refusal takes its place.
@@ -73,14 +81,14 @@ export const register: Register = (on, options) => {
     }
 
     const ran = await next(e)
-    if (ran.deny !== undefined || afterToolCall(current, used, settings).notes.length === 0) {
+    if (ran.deny !== undefined || afterToolCall(current, usage, settings).notes.length === 0) {
       return ran
     }
     // The notes are worked out again inside the change, on the mode that it
     // saves, so that parallel tool calls cannot deliver the same reminder twice.
     let notes: string[] = []
     await changeMode($, m => {
-      const step = afterToolCall(m, used, settings)
+      const step = afterToolCall(m, usage, settings)
       notes = step.notes
 
       return step.next
@@ -89,29 +97,51 @@ export const register: Register = (on, options) => {
     return notes.length === 0 ? ran : { ...ran, context: [...(ran.context ?? []), ...notes] }
   }).catch(($, e, next) => next(e))
 
+  // When Claude tries to end a turn of the main conversation before the
+  // reminder has come, this hook keeps the turn going once with a message:
+  // the reminder, when the usage has reached the reminder level without a
+  // tool call to deliver it, or else the stop check. Claude receives no stop
+  // check while background tasks or a scheduled wake-up will resume the
+  // session, since the session then does not stall.
+  on('classic.Stop', async ($, e, next) => {
+    const done = await next(e)
+    if (done.block !== undefined) {
+      return done
+    }
+    const current = await getMode($)
+    if (!current.isOn || current.phase !== 'working') {
+      return done
+    }
+    const usage = await measure($)
+    if (usage.used === undefined) {
+      return done
+    }
+    if (usage.used >= reminderLevel(current)) {
+      await changeMode($, m => (m.phase === 'working' ? { ...m, phase: 'reminded' } : m))
+
+      return { ...done, block: reminderFor(settings, current, usage) }
+    }
+    const willResume = (e.background_tasks?.length ?? 0) > 0 || (e.session_crons?.length ?? 0) > 0
+    if (isStopChecked || willResume) {
+      return done
+    }
+    isStopChecked = true
+
+    return { ...done, block: stopCheckFor(settings, current, usage) }
+  }).catch(($, e, next) => next(e))
+
   // When a turn of the main conversation ends after the reminder, this hook
   // marks a compaction as due, and the compaction timer starts it once the
   // turn has ended (startCompactionTimer in checkpoint.ts explains why the
-  // hook does not compact by itself). A turn that ends at the reminder level
-  // without a tool call to deliver the reminder gets it as a prompt.
+  // hook does not compact by itself).
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId !== undefined || e.reason !== 'answer') {
       return done
     }
     const current = await getMode($)
-    if (!current.isOn) {
-      return done
-    }
-    if (current.phase === 'reminded') {
+    if (current.isOn && current.phase === 'reminded') {
       await changeMode($, m => (m.phase === 'reminded' ? { ...m, phase: 'compacting' } : m))
-    } else if (current.phase === 'working') {
-      const { used } = await measure($)
-      if (used !== undefined && used >= reminderLevel(current)) {
-        await changeMode($, m => ({ ...m, phase: 'reminded' }))
-        // The prompt waits for the session to be idle and then starts a turn.
-        void $.prompt.submit({ text: reminderFor(settings, current, used), wait: true }).catch(() => undefined)
-      }
     }
 
     return done

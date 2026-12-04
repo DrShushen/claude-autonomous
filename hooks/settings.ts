@@ -10,8 +10,10 @@ export type Settings = {
   /** Percentage points before the checkpoint at which the reminder comes. */
   reminderBefore: number
   pastCheckpoint: PastCheckpoint
-  /** The reminder, in which {used} and {checkpoint} are filled in when it is sent. */
+  /** The text of the reminder. The function `placeholders` in mode.ts fills in its placeholders. */
   reminderText: string
+  /** The text of the stop check, which Claude receives when it ends a turn before the reminder. It takes the placeholders of the reminder text. */
+  stopCheckText: string
   /** The prompt that starts the new turn after the plugin's compaction. */
   continuePrompt: string
 }
@@ -32,6 +34,12 @@ export const DEFAULTS: Settings = {
     'Autonomous mode: the context usage has reached {used}% of the context window, and the checkpoint is at {checkpoint}%. ' +
     'Finish the current step, write the handover file and end your turn. ' +
     'The session will then be compacted and continued automatically.',
+  stopCheckText:
+    'Autonomous mode: you are stopping at {tokens} of {window} tokens ({used}%), before the reminder at ' +
+    '{reminderTokens} tokens ({reminder}%). The plugin compacts the conversation and continues the work only ' +
+    'after the reminder, so if this turn ends now, the session will stall until the user returns. ' +
+    'If you meant to stop, say so in a brief message. ' +
+    'Otherwise, carry on with the work so that the compaction actually triggers.',
   continuePrompt:
     'Autonomous mode: the conversation was compacted at the checkpoint. Read the handover file that you ' +
     'wrote just before the compaction, and continue the work from there.',
@@ -110,6 +118,7 @@ export function readSettings(options: PluginOptions): SettingsRead {
       // stored value reaches the plugin as the default, "remind".
       pastCheckpoint: options['pastCheckpoint'] === 'refuse' ? 'refuse' : 'remind',
       reminderText: text('reminderText') ?? DEFAULTS.reminderText,
+      stopCheckText: text('stopCheckText') ?? DEFAULTS.stopCheckText,
       continuePrompt: text('continuePrompt') ?? DEFAULTS.continuePrompt,
     },
     problems,

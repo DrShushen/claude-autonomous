@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import { engineCompaction, measure } from './checkpoint'
 import { configure } from './configure'
 import { TITLE, item, note, output, title } from './format'
-import { announcementFor, changeMode, getMode, level, reminderLevel } from './mode'
+import { announcementFor, changeMode, getMode, level, num, reminderLevel, usedPercent } from './mode'
 import { checkLevels, parsePercent } from './settings'
 import type { Settings, SettingsRead } from './settings'
 
@@ -70,9 +70,6 @@ export async function runCommand($: EngineInterface, args: string, saved: Settin
   }
 }
 
-/** Formats a number with thousands separators, as in 95,415. */
-const num = (n: number): string => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-
 /** Formats a percentage to one decimal place at most, as in 96.7. */
 const tenths = (p: number): string => level(Math.round(10 * p) / 10)
 
@@ -125,9 +122,9 @@ async function turnOn(
       ),
     )
   }
-  const { used } = await measure($)
-  if (used !== undefined && used >= reminderLevel(next)) {
-    notes.push(note(`The context usage is already at ${Math.floor(used)}%, so the reminder comes with the next tool call.`))
+  const usage = await measure($)
+  if (usage.used !== undefined && usage.used >= reminderLevel(next)) {
+    notes.push(note(`The context usage is already at ${usedPercent(usage)}%, so the reminder comes with the next tool call.`))
   }
 
   return {
@@ -142,21 +139,21 @@ async function turnOn(
         'conversation and starts a new turn that continues the work.',
       ...notes,
     ),
-    context: [announcementFor(settings, next)],
+    context: [announcementFor(settings, next, usage.window)],
   }
 }
 
 async function info($: EngineInterface, { settings, problems }: SettingsRead): Promise<string> {
   const current = await getMode($)
-  const { tokens, window } = await measure($)
+  const usage = await measure($)
   const engine = await engineCompaction($)
 
   const items = [
     item(
       'Context usage',
-      tokens === undefined
-        ? `Unknown until the next API response, in a context window of ${num(window)} tokens`
-        : `${num(tokens)} of ${num(window)} tokens (${Math.floor((100 * tokens) / window)}%)`,
+      usage.used === undefined
+        ? `Unknown until the next API response, in a context window of ${num(usage.window)} tokens`
+        : `${num(usage.tokens)} of ${num(usage.window)} tokens (${usedPercent(usage)}%)`,
     ),
   ]
   if (current.isOn) {
@@ -193,6 +190,7 @@ async function info($: EngineInterface, { settings, problems }: SettingsRead): P
   }
   items.push(
     item('Reminder text', `"${settings.reminderText}"`),
+    item('Stop check text', `"${settings.stopCheckText}"`),
     item('Prompt after compaction', `"${settings.continuePrompt}"`),
   )
 

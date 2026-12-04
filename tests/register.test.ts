@@ -11,6 +11,15 @@ const REMINDER =
 const CONTINUE =
   'Autonomous mode: the conversation was compacted at the checkpoint. Read the handover file that you ' +
   'wrote just before the compaction, and continue the work from there.'
+const STOP_CHECK =
+  'Autonomous mode: you are stopping at {tokens} of 1,000,000 tokens ({used}%), before the reminder at ' +
+  '800,000 tokens (80%). The plugin compacts the conversation and continues the work only after the reminder, ' +
+  'so if this turn ends now, the session will stall until the user returns. If you meant to stop, say so in a ' +
+  'brief message. Otherwise, carry on with the work so that the compaction actually triggers.'
+
+// What Claude Code passes to the Stop hook when nothing in the background
+// will resume the session.
+const STOP = { stop_hook_active: false, background_tasks: [], session_crons: [] }
 
 // Builds the value that $.session.usage() returns, with the /context
 // breakdown when the caller requests it.
@@ -46,11 +55,14 @@ const usage = (tokens: number | undefined, withBreakdown: boolean): SessionUsage
 type World = { tokens: number | undefined; prompts: string[]; compactions: unknown[] }
 
 // Stands for the engine beneath the plugin: the usage comes from the world,
-// tool calls and turns are answered, and prompts and compactions are recorded.
+// tool calls, stops and turns are answered (the stops as when the Stop hooks
+// in the person's settings do not block them), and prompts and compactions
+// are recorded.
 function beneath(on: On, tokens: number | undefined): World {
   const world: World = { tokens, prompts: [], compactions: [] }
   on('session.usage', (_, e) => ({ value: usage(world.tokens, e?.breakdown !== undefined) }))
   on('tool.call', () => ({ result: {} }))
+  on('classic.Stop', () => ({}))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('prompt.submit', (_, e) => {
     world.prompts.push(e.text)
@@ -94,7 +106,7 @@ test('Shows that autonomous mode is off, with the saved settings', async ($, on)
   for (const args of ['', 'info', ' INFO ']) {
     const { text } = await $.command.run({ ...RUN, args })
     expect(text).toContain('**Autonomous mode is off.**')
-    expect(text).toContain('- **Context usage:** 412,000 of 1,000,000 tokens (41%)')
+    expect(text).toContain('- **Context usage:** 412,000 of 1,000,000 tokens (41.2%)')
     expect(text).toContain('- **Saved reminder:** 5 points before the checkpoint')
     expect(text).toContain('- **Saved checkpoint:** At 85% of the context window')
     expect(text).toContain('- **Past the checkpoint:** Claude is reminded again with each tool call')
@@ -109,6 +121,7 @@ test('Turns on with the saved settings and tells Claude', async ($, on) => {
   expect(r.text).toContain('**Autonomous mode is on.**')
   expect(r.text).toContain('- **Reminder:** At 80% of the context window\n- **Checkpoint:** At 85% of the context window')
   expect(r.context?.[0]).toContain('Autonomous mode is on. The checkpoint is at 85% of the context window')
+  expect(r.context?.[0]).toContain('the reminder comes at 80% (800,000 tokens)')
 
   const info = await $.command.run({ ...RUN, args: 'info' })
   expect(info.text).toContain('**Autonomous mode is on.**')
@@ -161,12 +174,12 @@ test('Reminds once at the reminder level and again with each tool call past the 
   expect(await bash()).toBeUndefined()
 
   world.tokens = 805_000
-  expect(await bash()).toEqual([REMINDER.replace('{used}', '80')])
+  expect(await bash()).toEqual([REMINDER.replace('{used}', '80.5')])
   expect(await bash()).toBeUndefined()
 
   world.tokens = 860_000
-  expect(await bash()).toEqual([REMINDER.replace('{used}', '86')])
-  expect(await bash()).toEqual([REMINDER.replace('{used}', '86')])
+  expect(await bash()).toEqual([REMINDER.replace('{used}', '86.0')])
+  expect(await bash()).toEqual([REMINDER.replace('{used}', '86.0')])
 })
 
 test('Gives no notes when off or on subagent tool calls', async ($, on) => {
@@ -184,7 +197,7 @@ test('Refuses tool calls other than Write and Edit past the checkpoint', { optio
   expect(r.text).toContain('- **Past the checkpoint:** Tool calls other than Write and Edit are refused')
 
   const bash = await $.tool.call({ tool: 'Bash', command: 'ls' })
-  expect(bash.deny).toBe(REMINDER.replace('{used}', '87'))
+  expect(bash.deny).toBe(REMINDER.replace('{used}', '87.0'))
   const write = await $.tool.call({ tool: 'Write', file_path: '/tmp/continue.md', content: 'State.' })
   expect(write.deny).toBeUndefined()
 
@@ -201,7 +214,7 @@ test('Compacts once the turn after the reminder has ended, then continues', asyn
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   await $.command.run({ ...RUN, args: 'on' })
-  expect(await $.tool.call({ tool: 'Bash', command: 'ls' })).toMatchObject({ context: [REMINDER.replace('{used}', '81')] })
+  expect(await $.tool.call({ tool: 'Bash', command: 'ls' })).toMatchObject({ context: [REMINDER.replace('{used}', '81.0')] })
 
   await $.turn.complete(TURN)
   expect(world.compactions).toHaveLength(0)
@@ -218,7 +231,7 @@ test('Compacts once the turn after the reminder has ended, then continues', asyn
   expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context?.[0]).toContain('Autonomous mode is on.')
 })
 
-test('Submits the reminder as a prompt when a turn ends at the reminder level without a tool call', async ($, on) => {
+test('Gives the reminder when Claude stops at the reminder level before a tool call has delivered it', async ($, on) => {
   const world = beneath(on, 820_000)
   const clock = mock.clock(on)
   on('command.register', () => ({ value: { command: 'autonomous' } }))
@@ -226,13 +239,55 @@ test('Submits the reminder as a prompt when a turn ends at the reminder level wi
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   await $.command.run({ ...RUN, args: 'on' })
-  await $.turn.complete(TURN)
-  expect(world.prompts).toEqual([REMINDER.replace('{used}', '82')])
+  expect((await $.classic.Stop(STOP)).block).toBe(REMINDER.replace('{used}', '82.0'))
 
-  await $.turn.complete({ ...TURN, turnId: 't2' })
+  // After the reminder, Claude may end the turn, and once the turn has ended,
+  // the plugin compacts the conversation.
+  expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+  await $.turn.complete(TURN)
   await clock.advance(1_000)
   expect(world.compactions).toHaveLength(1)
-  expect(world.prompts[1]).toBe(CONTINUE)
+  expect(world.prompts).toEqual([CONTINUE])
+})
+
+test('Gives the stop check once when Claude stops before the reminder', async ($, on) => {
+  beneath(on, 799_950)
+
+  await $.command.run({ ...RUN, args: 'on' })
+  expect((await $.classic.Stop(STOP)).block).toBe(STOP_CHECK.replace('{tokens}', '799,950').replace('{used}', '79.9'))
+  // A stop straight after the stop check goes through.
+  expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+})
+
+test('Gives the stop check again after Claude has carried on with a tool call', async ($, on) => {
+  beneath(on, 500_000)
+
+  await $.command.run({ ...RUN, args: 'on' })
+  expect((await $.classic.Stop(STOP)).block).toContain('you are stopping at 500,000 of 1,000,000 tokens (50.0%)')
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  expect((await $.classic.Stop(STOP)).block).toContain('you are stopping at 500,000 of 1,000,000 tokens (50.0%)')
+})
+
+test('Gives no stop check while background tasks or a scheduled wake-up will resume the session', async ($, on) => {
+  beneath(on, 500_000)
+  const task = { id: 'a1', type: 'subagent', status: 'running', description: 'Review the change' }
+  const wakeUp = { id: 'c1', schedule: '30 9 * * *', recurring: false, prompt: 'Check the run.' }
+
+  await $.command.run({ ...RUN, args: 'on' })
+  expect((await $.classic.Stop({ ...STOP, background_tasks: [task] })).block).toBeUndefined()
+  expect((await $.classic.Stop({ ...STOP, session_crons: [wakeUp] })).block).toBeUndefined()
+  expect((await $.classic.Stop(STOP)).block).toContain('you are stopping at 500,000')
+})
+
+test('Lets Claude stop when autonomous mode is off or the reminder has come', async ($, on) => {
+  const world = beneath(on, 500_000)
+
+  expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+
+  await $.command.run({ ...RUN, args: 'on' })
+  world.tokens = 810_000
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  expect((await $.classic.Stop(STOP)).block).toBeUndefined()
 })
 
 test("Continues after Claude Code's auto-compaction", async ($, on) => {
@@ -257,12 +312,22 @@ test('Ignores turns and compactions while off', async ($, on) => {
 
 test(
   'Takes the texts from the settings',
-  { options: { reminderText: 'Write the handover now ({used}% of {checkpoint}%).', continuePrompt: 'Go on from the handover.' } },
+  {
+    options: {
+      reminderText: 'Write the handover now ({used}% of {checkpoint}%).',
+      stopCheckText: 'Stopping at {tokens} of {window} tokens ({used}%), with the reminder at {reminderTokens} tokens ({reminder}%).',
+      continuePrompt: 'Go on from the handover.',
+    },
+  },
   async ($, on) => {
-    const world = beneath(on, 810_000)
+    const world = beneath(on, 500_000)
 
     await $.command.run({ ...RUN, args: 'on' })
-    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context).toEqual(['Write the handover now (81% of 85%).'])
+    expect((await $.classic.Stop(STOP)).block).toBe(
+      'Stopping at 500,000 of 1,000,000 tokens (50.0%), with the reminder at 800,000 tokens (80%).',
+    )
+    world.tokens = 810_000
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context).toEqual(['Write the handover now (81.0% of 85%).'])
     await $.session.compact({ trigger: 'auto', messages: EARLIER })
     expect(world.prompts).toEqual(['Go on from the handover.'])
   },
@@ -280,7 +345,7 @@ function dialog(on: On, answers: string[]): { key: string; value: unknown }[] {
 
     return { result: { questions: e.questions, answers: { [e.questions[0]?.question ?? '']: answer } } }
   })
-  const fields = ['checkpointAt', 'reminderBefore', 'pastCheckpoint', 'reminderText', 'continuePrompt']
+  const fields = ['checkpointAt', 'reminderBefore', 'pastCheckpoint', 'reminderText', 'stopCheckText', 'continuePrompt']
   // The rows stand in for the ones /config lists; only their keys matter here.
   on('config.list', () => ({ value: fields.map(field => ({ key: `autonomous.${field}` })) as never }))
   on('config.set', (_, e) => {
@@ -311,10 +376,19 @@ test('Configure gives the running session the new levels', async ($, on) => {
   )
 })
 
-test('Configure restores the default text and refuses levels that do not fit', { options: { reminderText: 'Hand over now.' } }, async ($, on) => {
-  const saved = dialog(on, ['Reminder text', 'Restore the default', 'Checkpoint and reminder', '10', '20'])
+test('Configure saves a new stop check text', async ($, on) => {
+  const saved = dialog(on, ['Texts that Claude receives', 'Stop check text', 'Stop only when the task is done.'])
 
-  expect((await $.command.run({ ...RUN, args: 'configure' })).text).toContain('**Saved.**\n\nThe reminder is now "Autonomous mode:')
+  expect((await $.command.run({ ...RUN, args: 'configure' })).text).toBe(
+    '**Saved.**\n\nThe stop check text is now "Stop only when the task is done.".',
+  )
+  expect(saved).toEqual([{ key: 'autonomous.stopCheckText', value: 'Stop only when the task is done.' }])
+})
+
+test('Configure restores the default text and refuses levels that do not fit', { options: { reminderText: 'Hand over now.' } }, async ($, on) => {
+  const saved = dialog(on, ['Texts that Claude receives', 'Reminder text', 'Restore the default', 'Checkpoint and reminder', '10', '20'])
+
+  expect((await $.command.run({ ...RUN, args: 'configure' })).text).toContain('**Saved.**\n\nThe reminder text is now "Autonomous mode:')
   expect(saved).toEqual([{ key: 'autonomous.reminderText', value: '' }])
 
   expect((await $.command.run({ ...RUN, args: 'configure' })).text).toContain('Nothing was changed.')

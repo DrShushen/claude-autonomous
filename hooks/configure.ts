@@ -9,9 +9,21 @@ import type { Field, PastCheckpoint, SettingsRead } from './settings'
 const WHICH = {
   levels: 'Checkpoint and reminder',
   past: 'Past the checkpoint',
-  reminder: 'Reminder text',
-  prompt: 'Prompt after compaction',
+  texts: 'Texts that Claude receives',
 } as const
+
+/** A setting that holds a text which Claude receives. */
+type TextField = 'reminderText' | 'stopCheckText' | 'continuePrompt'
+
+/** The labels under which the question about texts lists the texts that Claude receives, each with its field. */
+const TEXTS: Readonly<Record<string, TextField>> = {
+  'Reminder text': 'reminderText',
+  'Stop check text': 'stopCheckText',
+  'Prompt after compaction': 'continuePrompt',
+}
+
+/** The texts that take placeholders. */
+const WITH_PLACEHOLDERS: ReadonlySet<TextField> = new Set(['reminderText', 'stopCheckText'])
 
 /** The choices for what happens past the checkpoint. */
 const PAST: Readonly<Record<PastCheckpoint, string>> = {
@@ -90,26 +102,23 @@ export async function configure($: EngineInterface, { settings }: SettingsRead):
       }
       changes = value === settings.pastCheckpoint ? [] : [{ field: 'pastCheckpoint', value }]
       summary = `Past the checkpoint, the plugin will ${value === 'refuse' ? 'refuse tool calls other than Write and Edit' : 'remind Claude with each tool call'}.`
-    } else if (which === WHICH.reminder) {
+    } else if (which === WHICH.texts) {
+      const label = await $.ui.ask('Which text do you want to change?', { options: Object.keys(TEXTS), header: 'Text' })
+      const field = Object.hasOwn(TEXTS, label) ? TEXTS[label] : undefined
+      if (field === undefined) {
+        return output(title(TITLE.unchanged), `"${label}" is not one of the texts.`)
+      }
+      const placeholders = WITH_PLACEHOLDERS.has(field)
+        ? ' It can use the placeholders {tokens}, {window}, {used}, {reminder}, {reminderTokens} and {checkpoint}, which the README explains.'
+        : ''
       const answer = await askText($, {
-        question:
-          `The reminder is now "${settings.reminderText}", in which {used} and {checkpoint} stand for the ` +
-          'usage and the checkpoint. What should it say?',
-        header: 'Reminder',
-        field: 'reminderText',
-        current: settings.reminderText,
+        question: `The ${label.toLowerCase()} is now "${settings[field]}".${placeholders} What should it say?`,
+        header: 'Text',
+        field,
+        current: settings[field],
       })
       changes = answer.change === undefined ? [] : [answer.change]
-      summary = `The reminder is now "${answer.value}".`
-    } else if (which === WHICH.prompt) {
-      const answer = await askText($, {
-        question: `The prompt after compaction is now "${settings.continuePrompt}". What should it say?`,
-        header: 'Prompt',
-        field: 'continuePrompt',
-        current: settings.continuePrompt,
-      })
-      changes = answer.change === undefined ? [] : [answer.change]
-      summary = `The prompt after compaction is now "${answer.value}".`
+      summary = `The ${label.toLowerCase()} is now "${answer.value}".`
     } else {
       return output(title(TITLE.unchanged), `"${which}" is not one of the settings.`)
     }
@@ -151,7 +160,7 @@ async function askPercent(
 /** Shows a question about a text, with keeping it and restoring the default as choices. A free-text answer replaces the text. */
 async function askText(
   $: EngineInterface,
-  q: { question: string; header: string; field: 'reminderText' | 'continuePrompt'; current: string },
+  q: { question: string; header: string; field: TextField; current: string },
 ): Promise<Answer<string>> {
   const keep = 'Keep the current text'
   const reset = 'Restore the default'
